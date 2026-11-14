@@ -224,12 +224,20 @@ EnableBitsFn g_enableBits = nullptr;
 void SetCode(bool on);
 
 // The layer-21 enableCollisionsUsingBitfield call of the world filter setup: runs once per physics world (map).
+// LoadMap 0x7A0800 starts SyncSim (0x7A0824 -> 0x7950CA, which sets [0x142DFC4] at 0x7C392F) before it
+// builds the world (0x7A098D -> 0x8A3257 -> 0x8C7495), so the flag is already set for a co-op map.
+constexpr DWORD G_SyncSim = 0x0142DBA0;
 void __fastcall Hook_Layer21(void* filter, void* /*edx*/, DWORD mask, DWORD layers) {
     bool net = Networked();
     g_mapHits = g_hitsOn && !net;
     SetCode(g_mapHits);
-    Log("Physics world created (%s): bullets %s settled corpses on this map.", net ? "networked session" : "offline",
-        g_mapHits ? "hit" : "pass through");
+    DWORD sim = 0;
+    __try {
+        sim = *reinterpret_cast<volatile DWORD*>(G_SyncSim);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    Log("Physics world created (%s, SyncSim %08lX): bullets %s settled corpses on this map.",
+        net ? "networked session" : "offline", sim, g_mapHits ? "hit" : "pass through");
     g_enableBits(filter, g_mapHits ? (mask | kCorpseLayerBit) : mask, layers);
 }
 
@@ -375,8 +383,9 @@ void SetCode(bool on) {
 }
 
 // Switches the BulletsHitCorpses patches on or off (sites searched on first use) and sets the timer.
-// The layer mask follows from the next physics world; the impact patches follow at once (never in a networked
-// session).
+// Both the layer mask and the impact patches follow from the next physics world: until then the impact
+// patches match the current world's mask (rays that stop at a corpse must spawn an impact, or corpses
+// would be invisible bullet shields). Never in a networked session.
 void SetState(HMODULE exe, bool hits, float seconds) {
     if (hits && !g_hitsTried) {
         g_hitsTried = true;
@@ -385,11 +394,10 @@ void SetState(HMODULE exe, bool hits, float seconds) {
         PatchTargetCheck(exe);
     }
     if (g_hitsTried && hits != g_hitsOn)
-        Log(hits ? "BulletsHitCorpses on (the layer mask applies from the next map)."
-                 : "BulletsHitCorpses off (the layer mask applies from the next map).");
+        Log(hits ? "BulletsHitCorpses on (applies from the next map)."
+                 : "BulletsHitCorpses off (applies from the next map).");
     g_hitsOn = hits;
-    if (!hits) g_mapHits = false;  // the current map's mask may still let rays through; impacts stay vanilla
-    SetCode(hits && !Networked() && (g_mapHits || !g_layerCall));
+    SetCode(!Networked() && (g_layerCall ? g_mapHits : hits));
     if (g_timerOperand) {
         g_threshold = seconds > 0.0f ? seconds : FLT_MAX;
         if (seconds > 0.0f) Log("Corpse ragdolls now removed after %.2f s at rest.", seconds);
@@ -439,8 +447,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
 
 // Re-reads this mod's INI and applies every setting that can change while the game runs.
 // Called by Conviction.Sync on the game thread, outside a running co-op match. Returns 1.
-// BulletsHitCorpses and RagdollRestSeconds switch the patches; Enabled needs a restart (0 at startup =
-// the game is never touched). The layer mask is read when a map's physics world is created.
+// BulletsHitCorpses applies from the next physics world, RagdollRestSeconds at once; Enabled needs a restart (0 at startup =
+// the game is never touched).
 extern "C" __declspec(dllexport) int __cdecl ConvictionReload() {
     if (!g_dir[0]) return 1;
     char ini[MAX_PATH];
