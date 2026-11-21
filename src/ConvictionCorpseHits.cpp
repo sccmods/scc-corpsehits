@@ -2,7 +2,11 @@
 //
 // Makes corpses shootable (hit reaction + blood) after they come to rest.
 //
-// Reverse-engineering notes (Conviction_game.exe, image base 0x400000):
+// Builds: retail 1.04 and the Ubisoft Connect 2015 build. The sites are found by pattern on both (the
+// patterns match once in each); the known addresses below only check the result in the log. Any other
+// build is left alone (its networked-session flag is not known).
+//
+// Reverse-engineering notes (Conviction_game.exe retail 1.04, image base 0x400000):
 //   Gunshots: the weapon (e.g. AGI_Gun_Pistol_MP446) traces with
 //   ULevel::SingleLineCheck (0x7D7553, flags 0xC9400004, call at 0x571315) and
 //   MultiLineCheck (0x7D6B9C, 0x89400004) -> Havok ray casts on layer 21 (the
@@ -59,6 +63,12 @@ struct Pattern {
     size_t len;
 };
 
+// An address on each build (retail 1.04, Ubisoft Connect 2015).
+struct Known {
+    DWORD retail, ubi;
+    DWORD Va() const { return scc::VA(retail, ubi); }
+};
+
 // --- Patch 1: projectile ray layer vs. corpse ragdoll layer ------------------
 // 68 00 00 10 00        push 100000h        ; layer 20
 // 68 9E FF 90 01        push 190FF9Eh
@@ -80,9 +90,9 @@ const Pattern kLayerPattern = {kLayerBytes, sizeof(kLayerBytes) / sizeof(kLayerB
 constexpr size_t kLayerImmOffset = 23;      // imm32 of "push 190F70Eh" (the mask the hook adds layer 11 to)
 constexpr size_t kLayerFirstCall = 12;      // the layer-20 call (same function, checked only)
 constexpr size_t kLayerCallOffset = 29;     // the layer-21 call, redirected
-constexpr DWORD kLayerSite = 0x8C75E8;
+constexpr Known kLayerSite = {0x8C75E8, 0x8C7D32};
 constexpr DWORD kCorpseLayerBit = 1u << 11;
-constexpr DWORD G_NetSession = 0x0142DFC4;  // != 0: networked lockstep session
+const DWORD G_NetSession = scc::VA(0x0142DFC4, 0x0142F084);  // != 0: networked lockstep session
 
 // True in a networked session. Treated as networked if the flag can't be read.
 bool Networked() {
@@ -110,7 +120,7 @@ const short kTimerBytes[] = {
 };
 const Pattern kTimerPattern = {kTimerBytes, sizeof(kTimerBytes) / sizeof(kTimerBytes[0])};
 constexpr size_t kTimerOperandOffset = 13;  // disp32 of the comiss
-constexpr DWORD kTimerSite = 0x586590;
+constexpr Known kTimerSite = {0x586590, 0x586ACC};
 constexpr float kGameDefault = 5.0f;
 
 // --- Patch 3: impact skipped for a landed dead pawn (in 0x53CFAA) ------------
@@ -126,7 +136,7 @@ const short kImpactBytes[] = {
 };
 const Pattern kImpactPattern = {kImpactBytes, sizeof(kImpactBytes) / sizeof(kImpactBytes[0])};
 constexpr size_t kImpactJeOffset = 20;
-constexpr DWORD kImpactSite = 0x53CFDB;
+constexpr Known kImpactSite = {0x53CFDB, 0x53D70A};
 
 // --- Patch 4: per-hit impact target check (in 0x5402A8) ----------------------
 // 57                    push edi            ; hit actor
@@ -143,8 +153,8 @@ const short kTargetBytes[] = {
 };
 const Pattern kTargetPattern = {kTargetBytes, sizeof(kTargetBytes) / sizeof(kTargetBytes[0])};
 constexpr size_t kTargetCallOffset = 3;
-constexpr DWORD kTargetSite = 0x5403FA;
-constexpr DWORD kTargetOriginal = 0x53D4B5;
+constexpr Known kTargetSite = {0x5403FA, 0x540B09};
+constexpr Known kTargetOriginal = {0x53D4B5, 0x53DBE4};
 
 typedef int(__thiscall* ValidTargetFn)(void* weapon, void* actor);
 ValidTargetFn g_validTarget = nullptr;
@@ -226,7 +236,7 @@ void SetCode(bool on);
 // The layer-21 enableCollisionsUsingBitfield call of the world filter setup: runs once per physics world (map).
 // LoadMap 0x7A0800 starts SyncSim (0x7A0824 -> 0x7950CA, which sets [0x142DFC4] at 0x7C392F) before it
 // builds the world (0x7A098D -> 0x8A3257 -> 0x8C7495), so the flag is already set for a co-op map.
-constexpr DWORD G_SyncSim = 0x0142DBA0;
+const DWORD G_SyncSim = scc::VA(0x0142DBA0, 0x0142EC60);
 void __fastcall Hook_Layer21(void* filter, void* /*edx*/, DWORD mask, DWORD layers) {
     bool net = Networked();
     g_mapHits = g_hitsOn && !net;
@@ -267,7 +277,7 @@ void PatchLayer(HMODULE exe) {
     memcpy(&mask, site + kLayerImmOffset, 4);
     Log("Projectile ray layer 21 setup call at %p (expected %p) -> %p: from the next map, offline maps get mask "
         "%08lX -> %08lX (corpse layer 11 added; networked sessions keep it vanilla).",
-        call, static_cast<unsigned char*>(KnownVa(exe, kLayerSite)) + kLayerCallOffset, &Hook_Layer21, mask,
+        call, static_cast<unsigned char*>(KnownVa(exe, kLayerSite.Va())) + kLayerCallOffset, &Hook_Layer21, mask,
         mask | kCorpseLayerBit);
 }
 
@@ -286,7 +296,7 @@ void PatchTimer(HMODULE exe, float seconds) {
         Log("Threshold operand %p is not readable; timer unchanged.", original);
         return;
     }
-    Log("Timer check at %p (expected %p), threshold %p = %.3f s", site, KnownVa(exe, kTimerSite), original,
+    Log("Timer check at %p (expected %p), threshold %p = %.3f s", site, KnownVa(exe, kTimerSite.Va()), original,
         originalValue);
     if (originalValue != kGameDefault) {
         Log("Note: game threshold is %.3f, not the expected %.1f", originalValue, kGameDefault);
@@ -343,7 +353,7 @@ void PatchImpactGate(HMODULE exe) {
     memcpy(g_impactOrig, je, sizeof(g_impactOrig));
     g_impactJe = je;  // written by SetCode
     Log("Impact gate je at %p (expected %p): NOPed while bullets hit corpses, so landed corpses get impacts.", je,
-        static_cast<unsigned char*>(KnownVa(exe, kImpactSite)) + kImpactJeOffset);
+        static_cast<unsigned char*>(KnownVa(exe, kImpactSite.Va())) + kImpactJeOffset);
 }
 
 void PatchTargetCheck(HMODULE exe) {
@@ -360,8 +370,8 @@ void PatchTargetCheck(HMODULE exe) {
     g_targetCall = call;  // written by SetCode
     g_targetOrigRel = static_cast<DWORD>(rel);
     Log("Impact target check call at %p (expected %p), original %p (expected %p) -> wrapper %p.", call,
-        static_cast<unsigned char*>(KnownVa(exe, kTargetSite)) + kTargetCallOffset, target,
-        KnownVa(exe, kTargetOriginal), &ImpactTargetOk);
+        static_cast<unsigned char*>(KnownVa(exe, kTargetSite.Va())) + kTargetCallOffset, target,
+        KnownVa(exe, kTargetOriginal.Va()), &ImpactTargetOk);
 }
 
 // Writes (on) or restores (off) the impact gate and target check. Game thread only: world creation and
@@ -420,6 +430,12 @@ void Apply() {
         g_log = OpenLog(g_dir, "ConvictionCorpseHits");
     }
     Log("ConvictionCorpseHits loaded");
+    int build = scc::GameBuild();
+    Log("Game build: %s", scc::BuildName(build));
+    if (build == scc::BUILD_UNKNOWN) {
+        Log("Not available on this build; nothing changed.");
+        return;
+    }
 
     if (!enabled) {
         Log("Enabled = 0; nothing changed.");
