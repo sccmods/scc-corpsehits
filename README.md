@@ -1,6 +1,7 @@
 # SHOOTABLE BODIES
 
-Bullets hit bodies on the floor.
+Bullets hit bodies on the floor. Offline only: in a networked co-op game bodies stay as in the
+unmodded game, since hits there would depend on both PCs' body physics matching exactly.
 
 Co-op: both players need it (it is part of the CO-OP CODE).
 
